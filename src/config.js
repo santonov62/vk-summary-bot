@@ -20,7 +20,7 @@ const PROVIDERS = {
   spiderssense: {
     title: 'SpidersSense',
     env: 'SPIDERSSENSE',
-    model: 'anthropic/claude-haiku-4.5',
+    model: 'anthropic/claude-opus-5.5',
     baseUrl: 'https://spiderssense.com/v1',
     // SpidersSense не принимает temperature и top_p для моделей Claude
     params: {},

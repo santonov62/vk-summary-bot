@@ -29,7 +29,7 @@
 одной строки в `.env` (и `npm run deploy` / обновлением секрета `ENV_FILE`).
 
 - `spiderssense` — ключ в `SPIDERSSENSE_API_KEY` (начинается с `sk-uno-`), модель в `SPIDERSSENSE_MODEL`,
-  по умолчанию `anthropic/claude-haiku-4.5`. Понимает картинки. Список моделей:
+  по умолчанию `anthropic/claude-opus-5.5`. Понимает картинки. Список моделей:
   `curl https://spiderssense.com/v1/models -H "Authorization: Bearer $SPIDERSSENSE_API_KEY"`.
 - `nvidia` — ключ с https://build.nvidia.com в `NVIDIA_API_KEY` (начинается с `nvapi-`), модель в
   `NVIDIA_MODEL`, по умолчанию `nvidia/nemotron-3.5-super-vl-120b-a12b` (понимает картинки). Другие модели
