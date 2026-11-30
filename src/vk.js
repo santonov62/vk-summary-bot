@@ -210,20 +210,17 @@ export class VkApi {
         const msg = update.object?.message;
         if (!msg) continue;
         const related = relatedMessages(msg);
-        try {
-          await onMessage({
-            peerId: msg.peer_id,
-            cmid: msg.conversation_message_id,
-            date: msg.date,
-            text: msg.text ?? '',
-            fromId: msg.from_id,
-            // Тексты сообщения, на которое ответили, и пересланных сообщений
-            contextTexts: related.map((m) => m.text).filter(Boolean),
-            photos: [msg, ...related].flatMap(photoUrls),
-          });
-        } catch (err) {
-          console.error('Ошибка обработки сообщения:', err);
-        }
+        // Без await: долгая сводка в одном чате не должна задерживать команды из других чатов
+        onMessage({
+          peerId: msg.peer_id,
+          cmid: msg.conversation_message_id,
+          date: msg.date,
+          text: msg.text ?? '',
+          fromId: msg.from_id,
+          // Тексты сообщения, на которое ответили, и пересланных сообщений
+          contextTexts: related.map((m) => m.text).filter(Boolean),
+          photos: [msg, ...related].flatMap(photoUrls),
+        }).catch((err) => console.error('Ошибка обработки сообщения:', err));
       }
     }
   }
