@@ -2,19 +2,14 @@ import { config } from './config.js';
 import { VkApi, FLOOD_CONTROL, FLOOD_HINT, NO_CHAT_ACCESS, downloadImage } from './vk.js';
 import { Summarizer } from './summarizer.js';
 import { parsePeriod, formatTime, PERIODS_HELP } from './periods.js';
+import {
+  BOT_MARK, VK_MAX_LEN, COMMAND_RE, HELP_RE, ASK_RE, CHAT_RE,
+  messageText, stripMention, isServiceText, splitMessage, limitContext, parseChatQuestion,
+} from './messages.js';
 
 const vk = new VkApi(config.vkToken);
 const summarizer = new Summarizer(config.llm, { fallback: config.llmFallback, retryMin: config.llmRetryMin });
 
-const COMMAND_RE = /^[/!](сводка|выжимка|summary|итоги)(?:\s+(.*))?$/is;
-const HELP_RE = /^[/!](помощь|help)$/i;
-const ASK_RE = /^[/!](ии|ai|вопрос|спроси)(?:\s+(.*))?$/is;
-const CHAT_RE = /^[/!](чат|chat)(?:\s+(.*))?$/is;
-// Упоминание бота перед командой: «[club123|@bot] /сводка»
-const MENTION_RE = /^\[(?:club|public)\d+\|[^\]]*\][,\s]*/i;
-// Метка ответов бота: по ней они исключаются из следующих сводок
-const BOT_MARK = '🤖';
-const VK_MAX_LEN = 4000;
 // Сколько фото из сообщения отправлять модели за один вопрос
 const MAX_IMAGES = 4;
 // Пауза между частями длинной сводки, чтобы не попасть под флуд-контроль
@@ -47,60 +42,9 @@ const HELP_TEXT = `${BOT_MARK} Команды:
 /чат [период] вопрос — вопрос по переписке этого чата (по умолчанию за последние 7 дней)
 Примеры: /чат кто обещал взять проектор?, /чат найди ссылку на магазин, /чат месяц что решили по поездке?`;
 
-const ATTACH_NAMES = {
-  photo: 'фото', video: 'видео', audio: 'аудио', doc: 'документ', link: 'ссылка',
-  sticker: 'стикер', audio_message: 'голосовое сообщение', wall: 'запись со стены',
-  poll: 'опрос', graffiti: 'граффити', gift: 'подарок', market: 'товар',
-};
-
-// Текст сообщения + пометки о вложениях, ответах и пересланных сообщениях
-function messageText(msg) {
-  const parts = [];
-  if (msg.text) parts.push(msg.text);
-  for (const att of msg.attachments ?? []) {
-    if (att.type === 'audio_message' && att.audio_message?.transcript) {
-      parts.push(`[голосовое: ${att.audio_message.transcript}]`);
-    } else if (att.type === 'link' && att.link?.url) {
-      parts.push(`[ссылка: ${att.link.title ?? ''} ${att.link.url}]`);
-    } else if (att.type === 'poll' && att.poll?.question) {
-      parts.push(`[опрос: ${att.poll.question}]`);
-    } else if (att.type === 'doc' && att.doc?.title) {
-      parts.push(`[документ: ${att.doc.title}]`);
-    } else {
-      parts.push(`[${ATTACH_NAMES[att.type] ?? att.type}]`);
-    }
-  }
-  if (msg.reply_message?.text) parts.push(`(в ответ на: «${msg.reply_message.text.slice(0, 200)}»)`);
-  for (const fwd of msg.fwd_messages ?? []) {
-    if (fwd.text) parts.push(`(переслано: «${fwd.text.slice(0, 500)}»)`);
-  }
-  if (msg.action) parts.push(`[служебное: ${msg.action.type}]`);
-  return parts.join(' ');
-}
-
-const stripMention = (text) => (text ?? '').trim().replace(MENTION_RE, '');
-
-function isServiceText(text) {
-  const t = stripMention(text);
-  return t.startsWith(BOT_MARK) || [COMMAND_RE, HELP_RE, ASK_RE, CHAT_RE].some((re) => re.test(t));
-}
-
 function authorName(id, profiles, groups) {
   if (id > 0) return profiles.get(id) ?? `id${id}`;
   return groups.get(-id) ?? `club${-id}`;
-}
-
-function splitMessage(text) {
-  const result = [];
-  let rest = text;
-  while (rest.length > VK_MAX_LEN) {
-    let cut = rest.lastIndexOf('\n', VK_MAX_LEN);
-    if (cut < VK_MAX_LEN / 2) cut = VK_MAX_LEN;
-    result.push(rest.slice(0, cut));
-    rest = rest.slice(cut).trimStart();
-  }
-  if (rest) result.push(rest);
-  return result;
 }
 
 const reply = (peerId, text) => vk.sendMessage(peerId, `${BOT_MARK} ${text}`);
@@ -199,14 +143,6 @@ async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
   }
 }
 
-// «/чат неделя что решили?» — период в начале необязателен, по умолчанию последние 7 дней
-function parseChatQuestion(arg, now) {
-  const [first, ...rest] = arg.split(/\s+/);
-  const period = rest.length ? parsePeriod(first, now, config.timezone) : null;
-  if (period) return { period, question: rest.join(' ') };
-  return { period: parsePeriod('неделя', now, config.timezone), question: arg };
-}
-
 async function handleChatQuestion(peerId, arg, commandDate, commandCmid) {
   if (!arg) {
     await reply(peerId, 'Напишите вопрос по переписке, например: /чат кто обещал взять проектор?');
@@ -216,7 +152,7 @@ async function handleChatQuestion(peerId, arg, commandDate, commandCmid) {
     await reply(peerId, 'Уже работаю с перепиской этого чата, подождите немного.');
     return;
   }
-  const { period, question } = parseChatQuestion(arg, commandDate);
+  const { period, question } = parseChatQuestion(arg, commandDate, config.timezone);
 
   busyChats.add(peerId);
   let status;
@@ -239,20 +175,6 @@ async function handleChatQuestion(peerId, arg, commandDate, commandCmid) {
   } finally {
     busyChats.delete(peerId);
   }
-}
-
-// Сколько символов из сообщений, на которые ответили или которые переслали, отправлять модели
-const MAX_CONTEXT_CHARS = 30_000;
-
-function limitContext(texts) {
-  const result = [];
-  let left = MAX_CONTEXT_CHARS;
-  for (const text of texts) {
-    if (left <= 0) break;
-    result.push(text.length > left ? `${text.slice(0, left)}…` : text);
-    left -= text.length;
-  }
-  return result;
 }
 
 async function handleAsk(peerId, question, contextTexts, photos) {
