@@ -20,6 +20,9 @@ jobs:
       - name: Проверка синтаксиса
         run: for f in src/*.js; do node --check "$f"; done
 
+      - name: Тесты
+        run: npm test
+
       - name: Настройка SSH и .env
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}

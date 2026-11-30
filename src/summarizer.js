@@ -38,7 +38,7 @@ export function stripMarkdown(text) {
 const CHUNK_CHARS = 60_000;
 
 // Делит переписку на части, которые помещаются в один запрос к модели
-function splitChunks(lines) {
+export function splitChunks(lines) {
   const chunks = [];
   let current = [];
   let size = 0;
@@ -57,7 +57,7 @@ function splitChunks(lines) {
 
 // Ошибки, после которых провайдер считается временно недоступным: нет связи, таймаут, неверный ключ,
 // кончились деньги или лимит (401/402/403/429), сбой на стороне сервера (5xx), «upstream unavailable»
-function isOutage(err) {
+export function isOutage(err) {
   if (!err.status) return true;
   if ([401, 402, 403, 408, 429].includes(err.status) || err.status >= 500) return true;
   return /upstream|unavailable|quota|limit|credit|balance/i.test(err.body ?? '');

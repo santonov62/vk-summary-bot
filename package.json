@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node --env-file=.env src/index.js",
+    "test": "node --test",
     "check": "node --env-file=.env src/check.js",
     "deploy": "./deploy/deploy.sh",
     "logs": "./deploy/logs.sh"

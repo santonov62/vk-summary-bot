@@ -1,0 +1,23 @@
+name: Tests
+
+# Эта проверка обязательна для pull request в main: пока тесты не проходят, слияние заблокировано
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Проверка синтаксиса
+        run: for f in src/*.js; do node --check "$f"; done
+
+      - name: Тесты
+        run: npm test
