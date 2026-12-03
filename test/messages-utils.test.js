@@ -55,15 +55,15 @@ describe('parseChatQuestion', () => {
     assert.equal(question, 'что решили?');
   });
 
-  it('без периода — последние 7 дней, вопрос целиком', () => {
+  it('без периода — последние 14 дней, вопрос целиком', () => {
     const { period, question } = parseChatQuestion('кто обещал взять проектор?', NOW, TZ);
-    assert.equal(period.title, 'последние 7 дней');
+    assert.equal(period.title, 'последние 14 дн. (включая сегодня)');
     assert.equal(question, 'кто обещал взять проектор?');
   });
 
   it('одно слово не считается периодом, даже если это «вчера»', () => {
     const { period, question } = parseChatQuestion('вчера', NOW, TZ);
-    assert.equal(period.title, 'последние 7 дней');
+    assert.equal(period.title, 'последние 14 дн. (включая сегодня)');
     assert.equal(question, 'вчера');
   });
 
