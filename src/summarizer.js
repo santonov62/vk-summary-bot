@@ -56,11 +56,11 @@ export function splitChunks(lines) {
 }
 
 // Ошибки, после которых провайдер считается временно недоступным: нет связи, таймаут, неверный ключ,
-// кончились деньги или лимит (401/402/403/429), сбой на стороне сервера (5xx), «upstream unavailable»
+// кончились деньги или лимит (401/402/403/429), сбой на стороне сервера (5xx), недоступная модель
 export function isOutage(err) {
   if (!err.status) return true;
   if ([401, 402, 403, 408, 429].includes(err.status) || err.status >= 500) return true;
-  return /upstream|unavailable|quota|limit|credit|balance/i.test(err.body ?? '');
+  return /upstream|unavailable|quota|limit|credit|balance|model_not_found|model\s+(?:is\s+)?not\s+available/i.test(err.body ?? '');
 }
 
 export class Summarizer {
