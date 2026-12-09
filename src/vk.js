@@ -125,14 +125,14 @@ export class VkApi {
    * а этот метод ему доступен.
    * Возвращает { items (от старых к новым), profiles, groups, truncated }.
    */
-  async getHistorySince(peerId, beforeCmid, from, to, maxMessages) {
+  async getHistorySince(peerId, beforeCmid, from, to, maxMessages, afterCmid = 0) {
     const items = [];
     const profiles = new Map();
     const groups = new Map();
     let truncated = false;
 
-    for (let end = beforeCmid - 1; end >= 1; end -= BATCH) {
-      const start = Math.max(1, end - BATCH + 1);
+    for (let end = beforeCmid - 1; end > afterCmid; end -= BATCH) {
+      const start = Math.max(1, afterCmid + 1, end - BATCH + 1);
       const ids = [];
       for (let id = end; id >= start; id--) ids.push(id);
 

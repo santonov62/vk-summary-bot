@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 function required(name) {
   const value = process.env[name];
   if (!value) {
@@ -55,6 +57,8 @@ export const config = {
   // Сколько минут после сбоя основного провайдера сразу идти к запасному, не пробуя основной
   llmRetryMin: Number(process.env.LLM_RETRY_MIN ?? 10),
   timezone: process.env.TIMEZONE || 'Europe/Moscow',
+  summaryStateFile: process.env.SUMMARY_STATE_FILE
+    || join(process.env.STATE_DIRECTORY || join(process.cwd(), 'data'), 'summary-cursors.json'),
   maxMessages: Number(process.env.MAX_MESSAGES) || 3000,
   cooldownSec: Number(process.env.COMMAND_COOLDOWN_SEC ?? 60),
   askCooldownSec: Number(process.env.ASK_COOLDOWN_SEC ?? 15),

@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { VkApi, FLOOD_CONTROL, FLOOD_HINT, NO_CHAT_ACCESS, downloadImage } from './vk.js';
 import { Summarizer } from './summarizer.js';
+import { SummaryCursors, summaryPeriod } from './summary-cursors.js';
 import { parsePeriod, formatTime, PERIODS_HELP } from './periods.js';
 import {
   BOT_MARK, VK_MAX_LEN, COMMAND_RE, HELP_RE, ASK_RE, CHAT_RE,
@@ -9,6 +10,7 @@ import {
 
 const vk = new VkApi(config.vkToken);
 const summarizer = new Summarizer(config.llm, { fallback: config.llmFallback, retryMin: config.llmRetryMin });
+const summaryCursors = new SummaryCursors(config.summaryStateFile);
 
 // Сколько фото из сообщения отправлять модели за один вопрос
 const MAX_IMAGES = 4;
@@ -30,7 +32,7 @@ function handleFlood(err) {
 
 const HELP_TEXT = `${BOT_MARK} Команды:
 
-/сводка [период] — выжимка переписки
+/сводка [период] — без периода: с последней успешной сводки (первый раз — за сегодня)
 Периоды: ${PERIODS_HELP}
 Примеры: /сводка, /сводка вчера, /сводка 3д, /сводка 20.11-25.11
 
@@ -39,7 +41,7 @@ const HELP_TEXT = `${BOT_MARK} Команды:
 Если отправить /ии ответом на сообщение или переслать сообщения вместе с /ии, вопрос будет про них (например, «/ии переведи»).
 ИИ понимает картинки: прикрепите фото к /ии или ответьте /ии на сообщение с фото.
 
-/чат [период] вопрос — вопрос по переписке этого чата (по умолчанию за последние 7 дней)
+/чат [период] вопрос — вопрос по переписке этого чата (по умолчанию за последние 14 дней)
 Примеры: /чат кто обещал взять проектор?, /чат найди ссылку на магазин, /чат месяц что решили по поездке?`;
 
 function authorName(id, profiles, groups) {
@@ -93,9 +95,9 @@ async function startStatus(peerId, text = 'Думаю…') {
 const NO_ACCESS_TEXT = 'Нет доступа к переписке. Сделайте сообщество администратором беседы и повторите команду.';
 
 // Переписка за период в виде строк «[время] Автор: текст», без команд и ответов бота
-async function loadLines(peerId, commandCmid, period) {
+async function loadLines(peerId, commandCmid, period, afterCmid = 0) {
   const { items, profiles, groups, truncated } = await vk.getHistorySince(
-    peerId, commandCmid, period.from, period.to, config.maxMessages,
+    peerId, commandCmid, period.from, period.to, config.maxMessages, afterCmid,
   );
   const lines = items
     .filter((msg) => !isServiceText(msg.text))
@@ -107,7 +109,9 @@ async function loadLines(peerId, commandCmid, period) {
 }
 
 async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
-  const period = parsePeriod(periodArg ?? '', commandDate, config.timezone);
+  const automatic = !periodArg?.trim();
+  const cursor = automatic ? summaryCursors.get(peerId) : null;
+  const period = summaryPeriod(periodArg, commandDate, config.timezone, cursor);
   if (!period) {
     await reply(peerId, `Не понял период «${periodArg}». Доступно: ${PERIODS_HELP}`);
     return;
@@ -121,7 +125,7 @@ async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
   let status;
   try {
     status = await startStatus(peerId, `Читаю переписку за ${period.title}…`);
-    const { lines, truncated } = await loadLines(peerId, commandCmid, period);
+    const { lines, truncated } = await loadLines(peerId, commandCmid, period, cursor?.cmid ?? 0);
     if (!lines.length) {
       await status.update(`За период «${period.title}» сообщений не найдено.`);
       return;
@@ -129,9 +133,19 @@ async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
 
     await status.update(`Готовлю сводку за ${period.title} (${lines.length} сообщ.)…`);
     const summary = await summarizer.summarize(lines, period.title);
-    const note = truncated ? `\n(учтены только последние ${config.maxMessages} сообщений)` : '';
+    const note = truncated
+      ? `\n(учтены только последние ${config.maxMessages} сообщений; точка отсчёта не изменена — уточните период или увеличьте MAX_MESSAGES)` : '';
     const header = `Сводка за ${period.title} (${lines.length} сообщ.)${note}:\n\n`;
     await status.finish(header + (summary || 'Модель вернула пустой ответ.'));
+    // Не сдвигаем точку, если история обрезана или модель не дала сводку.
+    if (automatic && !truncated && summary) {
+      try {
+        await summaryCursors.save(peerId, { cmid: commandCmid, date: commandDate });
+      } catch (err) {
+        console.error('Не удалось сохранить точку отсчёта сводки:', err);
+        await reply(peerId, 'Не удалось сохранить точку отсчёта: следующая /сводка может повторить уже учтённые сообщения.');
+      }
+    }
   } catch (err) {
     // При флуд-контроле отправить сообщение об ошибке всё равно не получится
     if (handleFlood(err)) return;
@@ -255,6 +269,7 @@ async function onMessage({ peerId, cmid, date, text, fromId, contextTexts, photo
 
 let group;
 try {
+  await summaryCursors.load();
   group = await vk.getGroup();
 } catch (err) {
   console.error(`Не удалось запустить бота: ${err.message}`);
