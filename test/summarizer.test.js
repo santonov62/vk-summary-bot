@@ -70,6 +70,18 @@ describe('isOutage', () => {
     assert.ok(isOutage({ status: 400, body: 'Quota exceeded' }));
     assert.ok(isOutage({ status: 400, body: 'upstream unavailable' }));
   });
+
+  it('404 с отсутствующей или недоступной моделью — сбой', () => {
+    for (const body of [
+      '{"error":{"type":"model_not_found","message":"Model is not available. Use a model id from /v1/models."}}',
+      'model_not_found',
+      'Model is not available',
+      'Model not available',
+    ]) {
+      assert.ok(isOutage({ status: 404, body }), body);
+    }
+    assert.ok(!isOutage({ status: 404, body: 'Endpoint not found' }));
+  });
 });
 
 const provider = (title) => ({ title, baseUrl: 'http://x/', apiKey: 'k', model: 'm' });
@@ -114,6 +126,29 @@ describe('Summarizer.complete — переключение провайдеро�
     await s.complete('q', 100, 'sys');
     assert.deepEqual(calls, ['B'], 'основной пропускается, пока не прошло retryMin');
     mock.restoreAll();
+  });
+
+  it('при 404 model_not_found переключается на запасной и запоминает сбой', async () => {
+    const s = new Summarizer(provider('A'), { fallback: provider('B'), retryMin: 10 });
+    const calls = [];
+    mock.method(s, 'fetch', async (p) => {
+      calls.push(p.title);
+      return p.title === 'A'
+        ? new Response('{"error":{"type":"model_not_found","message":"Model is not available. Use a model id from /v1/models."}}', { status: 404 })
+        : new Response(JSON.stringify(okResponse('резервный ответ')));
+    });
+    mock.method(console, 'error', () => {});
+    try {
+      assert.equal((await s.complete('q', 100, 'sys')).text, 'резервный ответ');
+      assert.deepEqual(calls, ['A', 'B']);
+      assert.ok(s.providers[0].downUntil > Date.now());
+
+      calls.length = 0;
+      await s.complete('q', 100, 'sys');
+      assert.deepEqual(calls, ['B']);
+    } finally {
+      mock.restoreAll();
+    }
   });
 
   it('ошибка не из-за доступности (400) пробрасывается без переключения', async () => {
