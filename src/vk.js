@@ -9,6 +9,10 @@ export const NO_CHAT_ACCESS = 917;
 // Сколько сообщений можно запросить за раз в messages.getByConversationMessageId
 const BATCH = 100;
 
+// Keep-alive агент для повторного использования соединений к api.vk.com
+import http from 'node:http';
+const vkAgent = new http.Agent({ keepAlive: true, maxSockets: 20, maxFreeSockets: 10, timeout: 60_000 });
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Самая крупная копия фото не шире этого размера: модели хватает, а загрузка быстрее
@@ -59,7 +63,7 @@ export class VkApi {
       if (value !== undefined) body.set(key, String(value));
     }
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(`https://api.vk.com/method/${method}`, { method: 'POST', body });
+      const res = await fetch(`https://api.vk.com/method/${method}`, { method: 'POST', body, agent: vkAgent });
       const data = await res.json();
       if (!data.error) return data.response;
       // 6 — слишком много запросов в секунду: подождать и повторить

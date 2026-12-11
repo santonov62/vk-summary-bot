@@ -132,11 +132,23 @@ async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
     }
 
     await status.update(`Готовлю сводку за ${period.title} (${lines.length} сообщ.)…`);
-    const summary = await summarizer.summarize(lines, period.title);
     const note = truncated
       ? `\n(учтены только последние ${config.maxMessages} сообщений; точка отсчёта не изменена — уточните период или увеличьте MAX_MESSAGES)` : '';
     const header = `Сводка за ${period.title} (${lines.length} сообщ.)${note}:\n\n`;
-    await status.finish(header + (summary || 'Модель вернула пустой ответ.'));
+    let summary = '';
+    let firstChunk = true;
+    for await (const chunk of summarizer.summarizeStream(lines, period.title, (c) => {})) {
+      summary += chunk;
+      // Первая часть заменяет «Думаю…», остальные дозаписываются через editMessage
+      if (firstChunk) {
+        await status.update(header + summary);
+        firstChunk = false;
+      } else {
+        await status.update(header + summary);
+      }
+    }
+    if (!summary) summary = 'Модель вернула пустой ответ.';
+    await status.finish(header + summary);
     // Не сдвигаем точку, если история обрезана или модель не дала сводку.
     if (automatic && !truncated && summary) {
       try {
