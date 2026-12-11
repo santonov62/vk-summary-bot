@@ -81,6 +81,41 @@ export class Summarizer {
     return (await this.complete(userContent, maxTokens, systemPrompt)).text;
   }
 
+  /**
+   * Стриминговый чат. Возвращает AsyncGenerator чанков и итоговый текст.
+   * onChunk вызывается для каждого фрагмента ответа.
+   */
+  async *chatStream(userContent, maxTokens = 1500, systemPrompt = SYSTEM_PROMPT, onChunk) {
+    const now = Date.now();
+    const order = [
+      ...this.providers.filter((p) => p.downUntil <= now),
+      ...this.providers.filter((p) => p.downUntil > now),
+    ];
+    let lastError;
+    for (const [i, p] of order.entries()) {
+      try {
+        let fullText = '';
+        for await (const chunk of this.streamRequest(p, userContent, maxTokens, systemPrompt, onChunk)) {
+          fullText += chunk;
+          yield chunk;
+        }
+        const result = this.parse({ choices: [{ message: { content: fullText }, finish_reason: 'stop' }] });
+        if (p.downUntil) {
+          p.downUntil = 0;
+          console.log(`${p.title} снова доступен`);
+        }
+        return result;
+      } catch (err) {
+        if (!isOutage(err)) throw err;
+        lastError = err;
+        p.downUntil = Date.now() + this.retryMs;
+        const next = order[i + 1];
+        console.error(`${p.title} недоступен: ${err.message}${next ? `. Переключаюсь на ${next.title}` : ''}`);
+      }
+    }
+    throw lastError;
+  }
+
   // Как chat, но ещё сообщает, оборвался ли ответ на пределе max_tokens. При сбое переходит к запасному провайдеру
   async complete(userContent, maxTokens, systemPrompt) {
     const now = Date.now();
@@ -126,13 +161,13 @@ export class Summarizer {
     return this.parse(await res.json());
   }
 
-  fetch(p, userContent, maxTokens, systemPrompt) {
+  fetch(p, userContent, maxTokens, systemPrompt, stream = false) {
     return fetch(p.url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${p.apiKey}`,
         'Content-Type': 'application/json',
-        Accept: 'application/json',
+        Accept: stream ? 'text/event-stream' : 'application/json',
       },
       body: JSON.stringify({
         model: p.model,
@@ -141,10 +176,65 @@ export class Summarizer {
           { role: 'user', content: userContent },
         ],
         max_tokens: maxTokens,
+        stream,
         ...p.params,
       }),
       signal: AbortSignal.timeout(180_000),
     });
+  }
+
+  /**
+   * Стриминговый запрос. Возвращает AsyncGenerator чанков текста.
+   * Вызывает onChunk(chunk) для каждого полученного фрагмента.
+   */
+  async *streamRequest(p, userContent, maxTokens, systemPrompt, onChunk) {
+    const res = await this.fetch(p, userContent, maxTokens, systemPrompt, true);
+    if (!res.ok) {
+      const body = (await res.text()).slice(0, 500);
+      const err = new Error(`${p.title} API ${res.status}: ${body}`);
+      err.status = res.status;
+      err.body = body;
+      throw err;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        const data = line.slice(6).trim();
+        if (data === '[DONE]') return;
+        try {
+          const parsed = JSON.parse(data);
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (delta) {
+            onChunk(delta);
+            yield delta;
+          }
+        } catch {
+          // игнорируем неполные JSON
+        }
+      }
+    }
+    // Финальный буфер
+    if (buffer.startsWith('data: ')) {
+      const data = buffer.slice(6).trim();
+      if (data !== '[DONE]') {
+        try {
+          const parsed = JSON.parse(data);
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (delta) {
+            onChunk(delta);
+            yield delta;
+          }
+        } catch {}
+      }
+    }
   }
 
   parse(data) {
@@ -225,6 +315,37 @@ export class Summarizer {
     return this.chat(
       `Ниже выжимки частей переписки за период ${periodTitle}. Объедини их в одну итоговую выжимку без повторов.\n\n` +
         partial.join('\n\n---\n\n'),
+    );
+  }
+
+  /**
+   * Стриминговая сводка. Возвращает AsyncGenerator чанков итогового текста.
+   * Для многочастных сводок: частичные выжимки без стрима, финальный объединяющий — со стримом.
+   */
+  async *summarizeStream(lines, periodTitle, onChunk) {
+    const chunks = splitChunks(lines);
+
+    if (chunks.length === 1) {
+      yield* this.chatStream(`Переписка за период: ${periodTitle}.\n\n${chunks[0].join('\n')}`, 1500, SYSTEM_PROMPT, onChunk);
+      return;
+    }
+
+    // Длинная переписка: частичные выжимки без стрима (быстрее), финальный объединяющий — со стримом
+    const partial = [];
+    for (const [i, chunk] of chunks.entries()) {
+      partial.push(
+        await this.chat(
+          `Часть ${i + 1} из ${chunks.length} переписки за период ${periodTitle}.\n\n${chunk.join('\n')}`,
+          1000,
+        ),
+      );
+    }
+    yield* this.chatStream(
+      `Ниже выжимки частей переписки за период ${periodTitle}. Объедини их в одну итоговую выжимку без повторов.\n\n` +
+        partial.join('\n\n---\n\n'),
+      1500,
+      SYSTEM_PROMPT,
+      onChunk,
     );
   }
 }
