@@ -2,10 +2,11 @@ import { config } from './config.js';
 import { VkApi, FLOOD_CONTROL, FLOOD_HINT, NO_CHAT_ACCESS, downloadImage } from './vk.js';
 import { Summarizer } from './summarizer.js';
 import { SummaryCursors, summaryPeriod } from './summary-cursors.js';
+import { startStatus, streamSummary } from './status.js';
 import { parsePeriod, formatTime, PERIODS_HELP } from './periods.js';
 import {
   BOT_MARK, VK_MAX_LEN, COMMAND_RE, HELP_RE, ASK_RE, CHAT_RE,
-  messageText, stripMention, isServiceText, splitMessage, limitContext, parseChatQuestion,
+  messageText, stripMention, isServiceText, limitContext, parseChatQuestion,
 } from './messages.js';
 
 const vk = new VkApi(config.vkToken);
@@ -14,14 +15,11 @@ const summaryCursors = new SummaryCursors(config.summaryStateFile);
 
 // Сколько фото из сообщения отправлять модели за один вопрос
 const MAX_IMAGES = 4;
-// Пауза между частями длинной сводки, чтобы не попасть под флуд-контроль
-const SEND_DELAY_MS = 1500;
 // После флуд-контроля команды игнорируются это время: любые запросы продлевают ограничение
-const FLOOD_PAUSE_MS = 30 * 60_000;
+// 0 — отключить паузу после флуд-контроля
+const FLOOD_PAUSE_MS = 0;
 const busyChats = new Set();
 let floodPausedUntil = 0;
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function handleFlood(err) {
   if (err?.code !== FLOOD_CONTROL) return false;
@@ -41,7 +39,7 @@ const HELP_TEXT = `${BOT_MARK} Команды:
 Если отправить /ии ответом на сообщение или переслать сообщения вместе с /ии, вопрос будет про них (например, «/ии переведи»).
 ИИ понимает картинки: прикрепите фото к /ии или ответьте /ии на сообщение с фото.
 
-/чат [период] вопрос — вопрос по переписке этого чата (по умолчанию за последние 14 дней)
+/чат [период] вопрос — вопрос по переписке этого чата (по умолчанию за последние ${config.chatDefaultDays} дней)
 Примеры: /чат кто обещал взять проектор?, /чат найди ссылку на магазин, /чат месяц что решили по поездке?`;
 
 function authorName(id, profiles, groups) {
@@ -50,47 +48,6 @@ function authorName(id, profiles, groups) {
 }
 
 const reply = (peerId, text) => vk.sendMessage(peerId, `${BOT_MARK} ${text}`);
-
-/**
- * Сообщение «Думаю…», которое потом заменяется ответом. Если отправить или отредактировать его
- * не удалось (кроме флуд-контроля), ответ просто приходит новым сообщением.
- */
-async function startStatus(peerId, text = 'Думаю…') {
-  let cmid = null;
-  try {
-    cmid = await vk.sendEditable(peerId, `${BOT_MARK} ${text}`);
-  } catch (err) {
-    if (err.code === FLOOD_CONTROL) throw err;
-    console.error('Не удалось отправить сообщение «Думаю…»:', err.message);
-  }
-
-  const edit = async (newText) => {
-    if (cmid) {
-      try {
-        await vk.editMessage(peerId, cmid, `${BOT_MARK} ${newText}`);
-        return;
-      } catch (err) {
-        if (err.code === FLOOD_CONTROL) throw err;
-        console.error('Не удалось отредактировать сообщение бота:', err.message);
-        cmid = null;
-      }
-    }
-    await reply(peerId, newText);
-  };
-
-  return {
-    update: edit,
-    // Первая часть ответа заменяет «Думаю…», остальные приходят отдельными сообщениями
-    async finish(fullText) {
-      const parts = splitMessage(fullText);
-      await edit(parts[0]);
-      for (const part of parts.slice(1)) {
-        await sleep(SEND_DELAY_MS);
-        await reply(peerId, part);
-      }
-    },
-  };
-}
 
 const NO_ACCESS_TEXT = 'Нет доступа к переписке. Сделайте сообщество администратором беседы и повторите команду.';
 
@@ -124,7 +81,7 @@ async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
   busyChats.add(peerId);
   let status;
   try {
-    status = await startStatus(peerId, `Читаю переписку за ${period.title}…`);
+    status = await startStatus(vk, peerId, `Читаю переписку за ${period.title}…`);
     const { lines, truncated } = await loadLines(peerId, commandCmid, period, cursor?.cmid ?? 0);
     if (!lines.length) {
       await status.update(`За период «${period.title}» сообщений не найдено.`);
@@ -135,20 +92,7 @@ async function handleSummary(peerId, periodArg, commandDate, commandCmid) {
     const note = truncated
       ? `\n(учтены только последние ${config.maxMessages} сообщений; точка отсчёта не изменена — уточните период или увеличьте MAX_MESSAGES)` : '';
     const header = `Сводка за ${period.title} (${lines.length} сообщ.)${note}:\n\n`;
-    let summary = '';
-    let firstChunk = true;
-    for await (const chunk of summarizer.summarizeStream(lines, period.title, (c) => {})) {
-      summary += chunk;
-      // Первая часть заменяет «Думаю…», остальные дозаписываются через editMessage
-      if (firstChunk) {
-        await status.update(header + summary);
-        firstChunk = false;
-      } else {
-        await status.update(header + summary);
-      }
-    }
-    if (!summary) summary = 'Модель вернула пустой ответ.';
-    await status.finish(header + summary);
+    const summary = await streamSummary(status, header, summarizer.summarizeStream(lines, period.title));
     // Не сдвигаем точку, если история обрезана или модель не дала сводку.
     if (automatic && !truncated && summary) {
       try {
@@ -178,12 +122,12 @@ async function handleChatQuestion(peerId, arg, commandDate, commandCmid) {
     await reply(peerId, 'Уже работаю с перепиской этого чата, подождите немного.');
     return;
   }
-  const { period, question } = parseChatQuestion(arg, commandDate, config.timezone);
+  const { period, question } = parseChatQuestion(arg, commandDate, config.timezone, config.chatDefaultDays);
 
   busyChats.add(peerId);
   let status;
   try {
-    status = await startStatus(peerId, `Ищу в переписке за ${period.title}…`);
+    status = await startStatus(vk, peerId, `Ищу в переписке за ${period.title}…`);
     const { lines, truncated } = await loadLines(peerId, commandCmid, period);
     if (!lines.length) {
       await status.update(`За период «${period.title}» сообщений не найдено.`);
@@ -210,7 +154,7 @@ async function handleAsk(peerId, question, contextTexts, photos) {
   }
   let status;
   try {
-    status = await startStatus(peerId, photos.length ? 'Смотрю на картинку и думаю…' : 'Думаю…');
+    status = await startStatus(vk, peerId, photos.length ? 'Смотрю на картинку и думаю…' : 'Думаю…');
     const images = await Promise.all(photos.slice(0, MAX_IMAGES).map(downloadImage));
     const { text, truncated } = await summarizer.ask(
       question, limitContext(contextTexts), images, config.askMaxTokens,

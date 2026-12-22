@@ -78,10 +78,10 @@ export function limitContext(texts) {
   return result;
 }
 
-// «/чат неделя что решили?» — период в начале необязателен, по умолчанию последние 14 дней
-export function parseChatQuestion(arg, now, tz) {
+// «/чат неделя что решили?» — период в начале необязателен, по умолчанию последние N дней
+export function parseChatQuestion(arg, now, tz, defaultDays = 14) {
   const [first, ...rest] = arg.split(/\s+/);
   const period = rest.length ? parsePeriod(first, now, tz) : null;
   if (period) return { period, question: rest.join(' ') };
-  return { period: parsePeriod('14д', now, tz), question: arg };
+  return { period: parsePeriod(`${defaultDays}д`, now, tz), question: arg };
 }
