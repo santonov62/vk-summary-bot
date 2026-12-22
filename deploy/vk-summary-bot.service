@@ -2,6 +2,10 @@
 Description=VK Summary Bot
 After=network-online.target
 Wants=network-online.target
+# Остановиться после 20 запусков за 15 минут (например, если ключ перестал работать).
+# С паузой RestartSec=30 это около 10 минут попыток: короткий сбой ВК бот переживёт
+StartLimitIntervalSec=900
+StartLimitBurst=20
 
 [Service]
 Type=simple
@@ -10,10 +14,7 @@ WorkingDirectory=/opt/vk-summary-bot
 StateDirectory=vk-summary-bot
 ExecStart=/usr/bin/env node --env-file=.env src/index.js
 Restart=always
-RestartSec=10
-# Не перезапускать чаще 5 раз за 5 минут (например, если ключ перестал работать)
-StartLimitIntervalSec=300
-StartLimitBurst=5
+RestartSec=30
 
 NoNewPrivileges=true
 ProtectSystem=strict
