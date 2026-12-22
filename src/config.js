@@ -48,12 +48,22 @@ function provider(name, variable) {
 const primaryName = (process.env.LLM_PROVIDER || 'nvidia').toLowerCase();
 // Запасной провайдер на случай, если основной недоступен или кончился лимит. Пусто или none — без запасного
 const fallbackName = (process.env.LLM_FALLBACK || '').toLowerCase();
-const useFallback = fallbackName && fallbackName !== 'none' && fallbackName !== primaryName;
+const primary = provider(primaryName, 'LLM_PROVIDER');
+
+function fallbackProvider() {
+  if (!fallbackName || fallbackName === 'none') return null;
+  const p = provider(fallbackName, 'LLM_FALLBACK');
+  p.model = process.env.LLM_FALLBACK_MODEL || p.model;
+  if (p.name !== primary.name) return p;
+  // Тот же провайдер полезен как запасной только с другой моделью
+  if (p.model === primary.model) return null;
+  return { ...p, title: `${p.title} (запасная модель)` };
+}
 
 export const config = {
   vkToken: required('VK_GROUP_TOKEN'),
-  llm: provider(primaryName, 'LLM_PROVIDER'),
-  llmFallback: useFallback ? provider(fallbackName, 'LLM_FALLBACK') : null,
+  llm: primary,
+  llmFallback: fallbackProvider(),
   // Сколько минут после сбоя основного провайдера сразу идти к запасному, не пробуя основной
   llmRetryMin: Number(process.env.LLM_RETRY_MIN ?? 10),
   timezone: process.env.TIMEZONE || 'Europe/Moscow',
