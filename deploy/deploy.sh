@@ -22,7 +22,10 @@ ssh "$HOST" bash -s <<EOF
 set -euo pipefail
 id vkbot >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin vkbot
 chown -R root:vkbot $APP_DIR
-chmod 750 $APP_DIR
+chmod 770 $APP_DIR
+# Создаём каталог для точек отсчёта сводок с правильными правами
+mkdir -p $APP_DIR/data
+chown vkbot:vkbot $APP_DIR/data
 chmod 640 $APP_DIR/.env
 systemctl daemon-reload
 systemctl enable vk-summary-bot >/dev/null

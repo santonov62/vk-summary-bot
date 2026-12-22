@@ -34,6 +34,11 @@ export function stripMarkdown(text) {
     .replace(/\n{3,}/g, '\n\n');
 }
 
+// Текст ответа, который ещё пишется: без рассуждений модели (в том числе незаконченных) и без markdown
+export function cleanPartial(text) {
+  return stripMarkdown(text.replace(/<think>[\s\S]*?(<\/think>|$)/g, '')).trim();
+}
+
 // Примерный лимит символов переписки в одном запросе
 const CHUNK_CHARS = 60_000;
 
@@ -82,10 +87,11 @@ export class Summarizer {
   }
 
   /**
-   * Стриминговый чат. Возвращает AsyncGenerator чанков и итоговый текст.
-   * onChunk вызывается для каждого фрагмента ответа.
+   * Стриминговый чат. AsyncGenerator, который каждый раз отдаёт весь очищенный текст ответа
+   * на текущий момент; последнее значение — итог. Если провайдер оборвался посреди ответа,
+   * запасной начинает текст заново.
    */
-  async *chatStream(userContent, maxTokens = 1500, systemPrompt = SYSTEM_PROMPT, onChunk) {
+  async *chatStream(userContent, maxTokens = 1500, systemPrompt = SYSTEM_PROMPT) {
     const now = Date.now();
     const order = [
       ...this.providers.filter((p) => p.downUntil <= now),
@@ -95,16 +101,16 @@ export class Summarizer {
     for (const [i, p] of order.entries()) {
       try {
         let fullText = '';
-        for await (const chunk of this.streamRequest(p, userContent, maxTokens, systemPrompt, onChunk)) {
+        if (i > 0) yield ''; // сбросить обрывок ответа предыдущего провайдера
+        for await (const chunk of this.streamRequest(p, userContent, maxTokens, systemPrompt)) {
           fullText += chunk;
-          yield chunk;
+          yield cleanPartial(fullText);
         }
-        const result = this.parse({ choices: [{ message: { content: fullText }, finish_reason: 'stop' }] });
         if (p.downUntil) {
           p.downUntil = 0;
           console.log(`${p.title} снова доступен`);
         }
-        return result;
+        return;
       } catch (err) {
         if (!isOutage(err)) throw err;
         lastError = err;
@@ -185,9 +191,8 @@ export class Summarizer {
 
   /**
    * Стриминговый запрос. Возвращает AsyncGenerator чанков текста.
-   * Вызывает onChunk(chunk) для каждого полученного фрагмента.
    */
-  async *streamRequest(p, userContent, maxTokens, systemPrompt, onChunk) {
+  async *streamRequest(p, userContent, maxTokens, systemPrompt) {
     const res = await this.fetch(p, userContent, maxTokens, systemPrompt, true);
     if (!res.ok) {
       const body = (await res.text()).slice(0, 500);
@@ -213,7 +218,6 @@ export class Summarizer {
           const parsed = JSON.parse(data);
           const delta = parsed.choices?.[0]?.delta?.content;
           if (delta) {
-            onChunk(delta);
             yield delta;
           }
         } catch {
@@ -229,7 +233,6 @@ export class Summarizer {
           const parsed = JSON.parse(data);
           const delta = parsed.choices?.[0]?.delta?.content;
           if (delta) {
-            onChunk(delta);
             yield delta;
           }
         } catch {}
@@ -319,14 +322,14 @@ export class Summarizer {
   }
 
   /**
-   * Стриминговая сводка. Возвращает AsyncGenerator чанков итогового текста.
+   * Стриминговая сводка. Как chatStream, каждый раз отдаёт весь текст сводки на текущий момент.
    * Для многочастных сводок: частичные выжимки без стрима, финальный объединяющий — со стримом.
    */
-  async *summarizeStream(lines, periodTitle, onChunk) {
+  async *summarizeStream(lines, periodTitle) {
     const chunks = splitChunks(lines);
 
     if (chunks.length === 1) {
-      yield* this.chatStream(`Переписка за период: ${periodTitle}.\n\n${chunks[0].join('\n')}`, 1500, SYSTEM_PROMPT, onChunk);
+      yield* this.chatStream(`Переписка за период: ${periodTitle}.\n\n${chunks[0].join('\n')}`, 1500, SYSTEM_PROMPT);
       return;
     }
 
@@ -345,7 +348,6 @@ export class Summarizer {
         partial.join('\n\n---\n\n'),
       1500,
       SYSTEM_PROMPT,
-      onChunk,
     );
   }
 }

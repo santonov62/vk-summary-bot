@@ -64,4 +64,6 @@ export const config = {
   askCooldownSec: Number(process.env.ASK_COOLDOWN_SEC ?? 15),
   askMaxTokens: Number(process.env.ASK_MAX_TOKENS) || 4000,
   adminIds: (process.env.ADMIN_IDS ?? '').split(/[\s,]+/).filter(Boolean).map(Number),
+  // Период по умолчанию для /чат (в днях), если не указан явно
+  chatDefaultDays: Number(process.env.CHAT_DEFAULT_DAYS) || 30,
 };
